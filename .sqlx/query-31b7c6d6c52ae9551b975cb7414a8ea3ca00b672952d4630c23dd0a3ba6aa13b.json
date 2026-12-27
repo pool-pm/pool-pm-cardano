@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT p.slot_no AS \"slot_no!\", p.hash\n            FROM block b\n            JOIN block p ON p.id = b.previous_id\n            WHERE b.hash = $1 AND p.slot_no IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "slot_no!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "hash",
+        "type_info": "Bytea"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "31b7c6d6c52ae9551b975cb7414a8ea3ca00b672952d4630c23dd0a3ba6aa13b"
+}

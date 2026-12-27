@@ -1,6 +1,8 @@
 use pallas::crypto::hash::Hasher;
-use pallas::ledger::primitives::{alonzo, conway, Metadatum, StakeCredential};
-use pallas::ledger::traverse::{MultiEraCert, MultiEraInput, MultiEraOutput, MultiEraTx};
+use pallas::ledger::primitives::{conway, Metadatum, StakeCredential};
+use pallas::ledger::traverse::{
+    Era, MultiEraBlock, MultiEraCertKind, MultiEraInput, MultiEraOutput, MultiEraTx,
+};
 
 use crate::event::{CatalystInfo, MetadataEntry};
 
@@ -221,6 +223,71 @@ pub fn effective_io<'a>(
     }
 }
 
+/// Every transaction of a block, sub-transactions included, in the order the ledger applies
+/// them. See [`with_sub_transactions`].
+pub fn block_txs<'a>(block: &'a MultiEraBlock<'_>) -> Vec<MultiEraTx<'a>> {
+    block
+        .txs()
+        .into_iter()
+        .flat_map(with_sub_transactions)
+        .collect()
+}
+
+/// A top-level transaction preceded by its Dijkstra sub-transactions, each a transaction of its
+/// own: it has its own hash, inputs, outputs, certificates and votes, and later transactions
+/// spend its outputs by that hash. db-sync stores one `tx` row for each, too.
+///
+/// The ledger applies the sub-transactions first, so when both change the same delegation the
+/// top-level one wins. If the top-level transaction failed phase 2, none of its
+/// sub-transactions took effect and they are left out.
+pub fn with_sub_transactions(tx: MultiEraTx<'_>) -> Vec<MultiEraTx<'_>> {
+    if !tx.is_valid() {
+        return vec![tx];
+    }
+    let mut txs = tx.clone().into_sub_transactions();
+    txs.push(tx);
+    txs
+}
+
+/// Era tag of a Dijkstra transaction in the node's local protocols, which number the eras from
+/// Byron = 0 (Conway = 6), unlike the block encoding.
+const LOCAL_ERA_DIJKSTRA: u8 = 7;
+
+/// Decode a transaction read from the node's mempool, tagged with its era. Dijkstra mempool
+/// transactions carry no validity flag, so they're decoded by era instead of by trying each.
+pub fn decode_mempool_tx(
+    era: u8,
+    cbor: &[u8],
+) -> Result<MultiEraTx<'_>, pallas::ledger::traverse::Error> {
+    if era == LOCAL_ERA_DIJKSTRA {
+        MultiEraTx::decode_for_era(Era::Dijkstra, cbor)
+            .map_err(pallas::ledger::traverse::Error::invalid_cbor)
+    } else {
+        MultiEraTx::decode(cbor)
+    }
+}
+
+/// Lovelace a Dijkstra transaction pays straight into reward accounts, as
+/// `(reward address bytes, amount)`: the reverse of a withdrawal.
+pub fn direct_deposits<'a>(tx: &'a MultiEraTx<'_>) -> Vec<(&'a [u8], u64)> {
+    tx.direct_deposits()
+        .into_iter()
+        .flatten()
+        .filter(|(account, _)| account.len() >= REWARD_ADDRESS_LEN)
+        .map(|(account, amount)| (account.as_slice(), *amount))
+        .collect()
+}
+
+/// A reward address: 1 header byte + 28-byte stake credential.
+const REWARD_ADDRESS_LEN: usize = 29;
+
+/// Whether this block certifies a Leios endorser block. Its transactions are then the endorser
+/// block's, which only the node's local chain-sync puts in the body: node-to-node block-fetch
+/// serves the block without them.
+pub fn certifies_endorser_block(cbor: &[u8]) -> bool {
+    MultiEraBlock::decode(cbor).is_ok_and(|block| block.leios_certificate().is_some())
+}
+
 pub trait MultiEraTxExt {
     /// Pool delegation certificates with full StakeCredential preserved.
     fn pool_delegation_certs(&self) -> Vec<PoolDelegationCert>;
@@ -233,99 +300,59 @@ pub trait MultiEraTxExt {
     /// Pool retirement certificates as `(operator, retiring_epoch)`.
     fn pool_retirements(&self) -> Vec<(Vec<u8>, u64)>;
 
-    /// Governance voting procedures from Conway-era transactions.
-    fn voting_procedures(&self) -> Vec<ExtractedVote>;
+    /// Governance votes, one entry per voter and action.
+    fn votes(&self) -> Vec<ExtractedVote>;
 }
 
 impl MultiEraTxExt for MultiEraTx<'_> {
     fn pool_delegation_certs(&self) -> Vec<PoolDelegationCert> {
-        let mut certs = Vec::new();
-        for cert in self.certs() {
-            match cert {
-                MultiEraCert::AlonzoCompatible(c) => match &**c {
-                    alonzo::Certificate::StakeDelegation(cred, pool) => {
-                        certs.push((cred.clone(), Some(pool.as_ref().to_vec())));
-                    }
-                    alonzo::Certificate::StakeDeregistration(cred) => {
-                        certs.push((cred.clone(), None));
-                    }
-                    _ => {}
-                },
-                MultiEraCert::Conway(c) => match &**c {
-                    conway::Certificate::StakeDelegation(cred, pool)
-                    | conway::Certificate::StakeVoteDeleg(cred, pool, _)
-                    | conway::Certificate::StakeRegDeleg(cred, pool, _)
-                    | conway::Certificate::StakeVoteRegDeleg(cred, pool, _, _) => {
-                        certs.push((cred.clone(), Some(pool.as_ref().to_vec())));
-                    }
-                    conway::Certificate::StakeDeregistration(cred)
-                    | conway::Certificate::UnReg(cred, _) => {
-                        certs.push((cred.clone(), None));
-                    }
-                    _ => {}
-                },
-                _ => {}
-            }
-        }
-        certs
+        self.certs()
+            .iter()
+            .filter_map(|cert| match cert.kind()? {
+                MultiEraCertKind::StakeDelegation(cred, pool)
+                | MultiEraCertKind::StakeVoteDeleg(cred, pool, _)
+                | MultiEraCertKind::StakeRegDeleg(cred, pool, _)
+                | MultiEraCertKind::StakeVoteRegDeleg(cred, pool, _, _) => {
+                    Some((cred.clone(), Some(pool.as_ref().to_vec())))
+                }
+                MultiEraCertKind::StakeDeregistration(cred) | MultiEraCertKind::UnReg(cred, _) => {
+                    Some((cred.clone(), None))
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     fn drep_delegation_changes(&self) -> Vec<DrepDelegationChange> {
-        let mut changes = Vec::new();
-        for cert in self.certs() {
-            if let MultiEraCert::Conway(c) = cert {
-                match &**c {
-                    conway::Certificate::VoteDeleg(cred, drep)
-                    | conway::Certificate::StakeVoteDeleg(cred, _, drep)
-                    | conway::Certificate::VoteRegDeleg(cred, drep, _)
-                    | conway::Certificate::StakeVoteRegDeleg(cred, _, drep, _) => {
-                        changes.push((stake_credential_bytes(cred), Some(drep_to_bytes(drep))));
-                    }
-                    conway::Certificate::StakeDeregistration(cred)
-                    | conway::Certificate::UnReg(cred, _) => {
-                        changes.push((stake_credential_bytes(cred), None));
-                    }
-                    _ => {}
+        self.certs()
+            .iter()
+            .filter_map(|cert| match cert.kind()? {
+                MultiEraCertKind::VoteDeleg(cred, drep)
+                | MultiEraCertKind::StakeVoteDeleg(cred, _, drep)
+                | MultiEraCertKind::VoteRegDeleg(cred, drep, _)
+                | MultiEraCertKind::StakeVoteRegDeleg(cred, _, drep, _) => {
+                    Some((stake_credential_bytes(cred), Some(drep_to_bytes(drep))))
                 }
-            }
-        }
-        changes
+                MultiEraCertKind::StakeDeregistration(cred) | MultiEraCertKind::UnReg(cred, _) => {
+                    Some((stake_credential_bytes(cred), None))
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     fn pool_updates(&self) -> Vec<PoolUpdate> {
         self.certs()
             .iter()
-            .filter_map(|cert| match cert {
-                MultiEraCert::AlonzoCompatible(c) => match &***c {
-                    alonzo::Certificate::PoolRegistration {
-                        operator,
-                        pledge,
-                        cost,
-                        margin,
-                        ..
-                    } => Some((operator, pledge, cost, margin)),
-                    _ => None,
-                },
-                MultiEraCert::Conway(c) => match &***c {
-                    conway::Certificate::PoolRegistration {
-                        operator,
-                        pledge,
-                        cost,
-                        margin,
-                        ..
-                    } => Some((operator, pledge, cost, margin)),
-                    _ => None,
-                },
+            .filter_map(|cert| match cert.kind()? {
+                MultiEraCertKind::PoolRegistration(pool) => Some((
+                    pool.operator.as_ref().to_vec(),
+                    pool.pledge,
+                    pool.cost,
+                    pool.margin.numerator,
+                    pool.margin.denominator,
+                )),
                 _ => None,
-            })
-            .map(|(operator, pledge, cost, margin)| {
-                (
-                    operator.as_ref().to_vec(),
-                    *pledge,
-                    *cost,
-                    margin.numerator,
-                    margin.denominator,
-                )
             })
             .collect()
     }
@@ -333,36 +360,25 @@ impl MultiEraTxExt for MultiEraTx<'_> {
     fn pool_retirements(&self) -> Vec<(Vec<u8>, u64)> {
         self.certs()
             .iter()
-            .filter_map(|cert| match cert {
-                MultiEraCert::AlonzoCompatible(c) => match &***c {
-                    alonzo::Certificate::PoolRetirement(operator, epoch) => {
-                        Some((operator.as_ref().to_vec(), *epoch))
-                    }
-                    _ => None,
-                },
-                MultiEraCert::Conway(c) => match &***c {
-                    conway::Certificate::PoolRetirement(operator, epoch) => {
-                        Some((operator.as_ref().to_vec(), *epoch))
-                    }
-                    _ => None,
-                },
+            .filter_map(|cert| match cert.kind()? {
+                MultiEraCertKind::PoolRetirement(operator, epoch) => {
+                    Some((operator.as_ref().to_vec(), epoch))
+                }
                 _ => None,
             })
             .collect()
     }
 
-    fn voting_procedures(&self) -> Vec<ExtractedVote> {
-        let mut votes = Vec::new();
-        if let MultiEraTx::Conway(tx) = self {
-            if let Some(ref procedures) = tx.transaction_body.voting_procedures {
-                for (voter, actions) in procedures.iter() {
-                    for (action_id, procedure) in actions.iter() {
-                        votes.push((voter.clone(), action_id.clone(), procedure.vote.clone()));
-                    }
-                }
-            }
-        }
-        votes
+    fn votes(&self) -> Vec<ExtractedVote> {
+        self.voting_procedures()
+            .into_iter()
+            .flatten()
+            .flat_map(|(voter, actions)| {
+                actions.iter().map(|(action_id, procedure)| {
+                    (voter.clone(), action_id.clone(), procedure.vote.clone())
+                })
+            })
+            .collect()
     }
 }
 
@@ -488,5 +504,103 @@ mod tests {
         let (_, data) = bech32::decode(&testnet).unwrap();
         assert_eq!(data[0], 0xe0);
         assert_eq!(&data[1..], cred.as_slice());
+    }
+
+    fn fixture(hex_cbor: &str) -> Vec<u8> {
+        hex::decode(hex_cbor.trim()).unwrap()
+    }
+
+    /// The same transaction in the block's four-element form, with its validity flag.
+    fn with_validity(mempool_cbor: &[u8], valid: bool) -> Vec<u8> {
+        const ARRAY_OF_3: u8 = 0x83;
+        const ARRAY_OF_4: u8 = 0x84;
+        assert_eq!(mempool_cbor[0], ARRAY_OF_3);
+        let flag = if valid { 0xf5 } else { 0xf4 };
+        [&[ARRAY_OF_4], &mempool_cbor[1..], &[flag]].concat()
+    }
+
+    /// A real Dijkstra batch, as the mempool sends it: its sub-transactions come out as
+    /// transactions of their own, before the one that carries them.
+    #[test]
+    fn sub_transactions_come_before_their_top_level_tx() {
+        let cbor = fixture(include_str!("testdata/dijkstra-sub-batch.tx"));
+        let tx = decode_mempool_tx(LOCAL_ERA_DIJKSTRA, &cbor).unwrap();
+        let hashes: Vec<String> = with_sub_transactions(tx)
+            .iter()
+            .map(|tx| tx.hash().to_string())
+            .collect();
+        assert_eq!(
+            hashes,
+            [
+                "daa4f9bc268e895400c2f4edcef8e137efcf283062ff538412077613865758de",
+                "94016a2d8436ce4c43fea0f58ddf225343ce56b0f06531ef2d0b8b06d7585477",
+                "1701ab1f1abac7f789cb8f9bda8d7d554393edbc597c3811a9129894d89f1643",
+                "d51fcf49a2cd80e49aa71db047b8d6d80a252bfc2bc196d941ec4eedfeaeecbd",
+                "cb5757e09fe4e9fb349556c68db30abc24056a95b4ac4ac972b2c950822897b0",
+                "984e5de3a64b4ccfa6fc720efdc1a2c496ef0a8b593cf3bf23df4a395755a82c",
+            ]
+        );
+    }
+
+    /// Only the collateral of a phase-2-invalid batch moves, so its sub-transactions are out.
+    #[test]
+    fn sub_transactions_of_an_invalid_tx_are_left_out() {
+        let mempool = fixture(include_str!("testdata/dijkstra-sub-batch.tx"));
+        for (valid, count) in [(true, 6), (false, 1)] {
+            let cbor = with_validity(&mempool, valid);
+            let tx = MultiEraTx::decode(&cbor).unwrap();
+            assert_eq!(tx.is_valid(), valid);
+            assert_eq!(with_sub_transactions(tx).len(), count);
+        }
+    }
+
+    /// Certificates of real Dijkstra blocks are read, not skipped as an unknown era's.
+    #[test]
+    fn dijkstra_certificates_are_extracted() {
+        let cbor = fixture(include_str!("testdata/dijkstra6.block"));
+        let block = MultiEraBlock::decode(&cbor).unwrap();
+        let txs = block_txs(&block);
+        assert_eq!(txs.len(), 4);
+        // Two pool registrations and one delegation; the other two register stake keys.
+        let updates: usize = txs.iter().map(|tx| tx.pool_updates().len()).sum();
+        let delegations: usize = txs.iter().map(|tx| tx.pool_delegation_certs().len()).sum();
+        let certs: usize = txs.iter().map(|tx| tx.certs().len()).sum();
+        assert_eq!((updates, delegations, certs), (2, 1, 5));
+
+        let cbor = fixture(include_str!("testdata/dijkstra13.block"));
+        let block = MultiEraBlock::decode(&cbor).unwrap();
+        let changes: Vec<_> = block_txs(&block)
+            .iter()
+            .flat_map(|tx| tx.drep_delegation_changes())
+            .collect();
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0].1.is_some());
+    }
+
+    /// A certifying block as the node's local chain-sync sent it: the endorser block's
+    /// transactions are in the body, and the block is recognized as one to read from there.
+    #[test]
+    fn a_certifying_block_is_recognized() {
+        let cbor = fixture(include_str!("testdata/dijkstra-rc-2026w45-23123.block"));
+        assert!(certifies_endorser_block(&cbor));
+        let block = MultiEraBlock::decode(&cbor).unwrap();
+        assert!(!block_txs(&block).is_empty());
+
+        let ordinary = fixture(include_str!("testdata/dijkstra6.block"));
+        assert!(!certifies_endorser_block(&ordinary));
+    }
+
+    #[test]
+    fn direct_deposits_are_read() {
+        // {0: inputs, 1: [], 2: fee, 25: {reward address: 7}}, no witnesses, no metadata.
+        let account = [&[0xe0u8][..], &[0x42; 28]].concat();
+        let cbor = hex::decode(format!(
+            "83a400d9010281825820{}000180021903e81819a1581d{}07a0f6",
+            "11".repeat(32),
+            hex::encode(&account),
+        ))
+        .unwrap();
+        let tx = decode_mempool_tx(LOCAL_ERA_DIJKSTRA, &cbor).unwrap();
+        assert_eq!(direct_deposits(&tx), [(account.as_slice(), 7)]);
     }
 }

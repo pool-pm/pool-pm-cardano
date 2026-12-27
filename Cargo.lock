@@ -223,6 +223,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "base16ct"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd307490d624467aa6f74b0eabb77633d1f758a7b25f12bceb0b22e08d9726f6"
+
+[[package]]
 name = "base58"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -303,6 +309,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71"
 dependencies = [
  "generic-array",
+]
+
+[[package]]
+name = "block-buffer"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "43e7eabd7bc4da18c621ff9b7b3c6709f373bc4894616cdc37a72d4cf98b5e88"
+dependencies = [
+ "hybrid-array",
 ]
 
 [[package]]
@@ -660,10 +675,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "crypto-common"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
+dependencies = [
+ "hybrid-array",
+]
+
+[[package]]
 name = "cryptoxide"
 version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "382ce8820a5bb815055d3553a610e8cb542b2d767bbacea99038afda96cd760d"
+
+[[package]]
+name = "curve25519-dalek"
+version = "5.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c9d0676e79dd3ef3a892be92b0f85c903a7a26b8ddd51f6af3eee884bfcdb57"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.0",
+ "curve25519-dalek-derive",
+ "digest 0.11.3",
+ "fiat-crypto",
+ "rustc_version",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
+name = "curve25519-dalek-derive"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f46882e17999c6cc590af592290432be3bce0428cb0d5f8b6715e4dc7b383eb3"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "darling"
@@ -725,10 +776,20 @@ version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
- "block-buffer",
+ "block-buffer 0.10.4",
  "const-oid",
- "crypto-common",
+ "crypto-common 0.1.7",
  "subtle",
+]
+
+[[package]]
+name = "digest"
+version = "0.11.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
+dependencies = [
+ "block-buffer 0.12.3",
+ "crypto-common 0.2.2",
 ]
 
 [[package]]
@@ -759,6 +820,30 @@ name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
+
+[[package]]
+name = "ed25519"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29fcf32e6c73d1079f83ab4d782de2d81620346a5f38c6237a86a22f8368980a"
+dependencies = [
+ "serdect",
+ "signature 3.0.0",
+]
+
+[[package]]
+name = "ed25519-dalek"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
+dependencies = [
+ "curve25519-dalek",
+ "ed25519",
+ "serde",
+ "sha2 0.11.3",
+ "subtle",
+ "zeroize",
+]
 
 [[package]]
 name = "either"
@@ -831,6 +916,12 @@ name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
+
+[[package]]
+name = "fiat-crypto"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "file-rotate"
@@ -1172,7 +1263,7 @@ version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
 dependencies = [
- "digest",
+ "digest 0.10.7",
 ]
 
 [[package]]
@@ -1234,6 +1325,15 @@ name = "humantime"
 version = "2.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "15cdd26707701c53297e2fa6afb323d55fbc1d0810c3aec078ae3ef0424c3c15"
+
+[[package]]
+name = "hybrid-array"
+version = "0.4.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bddab54b28b8a2c2c8b5c976a5a325b3f166910cf5b0f64f0a415e9317072a89"
+dependencies = [
+ "typenum",
+]
 
 [[package]]
 name = "hyper"
@@ -1649,7 +1749,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
 dependencies = [
  "cfg-if",
- "digest",
+ "digest 0.10.7",
 ]
 
 [[package]]
@@ -1911,6 +2011,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
+name = "opentelemetry"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aaf416e4cb72756655126f7dd7bb0af49c674f4c1b9903e80c009e0c37e552e6"
+dependencies = [
+ "futures-core",
+ "futures-sink",
+ "js-sys",
+ "pin-project-lite",
+ "thiserror 2.0.19",
+ "tracing",
+]
+
+[[package]]
 name = "oura"
 version = "2.2.0"
 source = "git+https://github.com/txpipe/oura.git?tag=v2.2.0#6c326ddf3e010ee955cb45358dea7522dc75e331"
@@ -1953,9 +2067,9 @@ checksum = "d211803b9b6b570f68772237e415a029d5a50c65d382910b879fb19d3271f94d"
 
 [[package]]
 name = "pallas"
-version = "1.3.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d0c4055a1a049ce7a04700dadf377155ef036a27455a8ac4e63fbf283d0cc9f"
+checksum = "9e6d58f598dff28faecdf2a37c7c9c168461c1f9f12a509e8bded859d7774528"
 dependencies = [
  "pallas-addresses",
  "pallas-codec",
@@ -1963,6 +2077,7 @@ dependencies = [
  "pallas-crypto",
  "pallas-hardano",
  "pallas-network",
+ "pallas-network2",
  "pallas-primitives",
  "pallas-traverse",
  "pallas-txbuilder",
@@ -1972,9 +2087,9 @@ dependencies = [
 
 [[package]]
 name = "pallas-addresses"
-version = "1.3.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c5c732645954bdad3650d14a662de055600a783662df00c949dd3dbc309eb50b"
+checksum = "4c144fa4db8dcd0ca5f33408b3e7c858dbcbbd7bb0b3017f675ed290a623a9ed"
 dependencies = [
  "base58",
  "bech32",
@@ -1988,9 +2103,9 @@ dependencies = [
 
 [[package]]
 name = "pallas-codec"
-version = "1.3.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b0fc6266d38846c1f87b42fc201ad87fbdb18357ce9527a7f844a31b84d6b7c"
+checksum = "abc019a31dbdc9dfa3156f319c9638923f5d550531e1a84441bd56638d8814ff"
 dependencies = [
  "hex",
  "minicbor",
@@ -2000,9 +2115,9 @@ dependencies = [
 
 [[package]]
 name = "pallas-configs"
-version = "1.3.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86000c9ec3e49b6eec784a76e14e2faa201f10befc280e7fe87fe15c0098b567"
+checksum = "fbd0247c1a8e7472fdd4c12234b9622376b85fc609f1f597aea388c8138a13e4"
 dependencies = [
  "base64 0.22.1",
  "num-rational",
@@ -2016,11 +2131,12 @@ dependencies = [
 
 [[package]]
 name = "pallas-crypto"
-version = "1.3.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "793988e0ec31b615b809d940945d001faff5db8e27364b351205086cf33ba613"
+checksum = "9ece5b97cb0e9a0021a8b2ae8a8d2a5dd38764481c08e05b7371f08422efdda5"
 dependencies = [
  "cryptoxide",
+ "ed25519-dalek",
  "hex",
  "pallas-codec",
  "rand_core 0.10.1",
@@ -2030,9 +2146,9 @@ dependencies = [
 
 [[package]]
 name = "pallas-hardano"
-version = "1.3.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "11d1ac1e6aef4f82c02fd6a5af7ce52d96ccd590a92b0e56ff2813af10d06db4"
+checksum = "a24b111f1ac88da8b5e26ee0e239950e957570b52c936a18d7c55023bf861840"
 dependencies = [
  "binary-layout",
  "hex",
@@ -2051,9 +2167,9 @@ dependencies = [
 
 [[package]]
 name = "pallas-network"
-version = "1.3.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "849e12be145235443d0d4e345b9825edb98419574e3f7e3b85c025230ec006e7"
+checksum = "c530c9c4c4c76dfdf970ee1583ed35d298d9dafdca9f3c13e3bf6aa4a61e60f4"
 dependencies = [
  "byteorder",
  "hex",
@@ -2068,12 +2184,33 @@ dependencies = [
 ]
 
 [[package]]
-name = "pallas-primitives"
-version = "1.3.0"
+name = "pallas-network2"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "58a9a8976244dfa57532952ad7e0463916e1dd39e3dea80a007478bce52eda10"
+checksum = "a6195254591c0802827a5d70c4d0271c837a0dd62e2485132e5ca2b192195933"
+dependencies = [
+ "byteorder",
+ "chrono",
+ "futures",
+ "hex",
+ "opentelemetry",
+ "pallas-codec",
+ "rand 0.10.2",
+ "socket2",
+ "thiserror 2.0.19",
+ "tokio",
+ "tracing",
+ "trait-variant",
+]
+
+[[package]]
+name = "pallas-primitives"
+version = "1.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5bd3bd8a354974c657bdd1d4ebc5abb596e9c3725fba3f81e5a88ecc72a76b59"
 dependencies = [
  "hex",
+ "num-bigint",
  "pallas-codec",
  "pallas-crypto",
  "serde",
@@ -2082,9 +2219,9 @@ dependencies = [
 
 [[package]]
 name = "pallas-traverse"
-version = "1.3.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2a2ecdd57afc8477d621a5c5a3392b060703eaaaf64238687eadc9f82222063"
+checksum = "6c69615802e0b8ba3ed0d38735c7ea82c4fe1509374b4b7b695da5172ab0ef0c"
 dependencies = [
  "hex",
  "itertools 0.14.0",
@@ -2099,9 +2236,9 @@ dependencies = [
 
 [[package]]
 name = "pallas-txbuilder"
-version = "1.3.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5305c6331f2151e995634ddd1f7f27ca14ee58b5c5b5fa661aae69e54ef7d02"
+checksum = "845d4b6a257ce4d54e098783758c10fb1cce7b2e82c2ea6db140c4581600329f"
 dependencies = [
  "hex",
  "pallas-addresses",
@@ -2116,9 +2253,9 @@ dependencies = [
 
 [[package]]
 name = "pallas-utxorpc"
-version = "1.3.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b73e671c76477ea0d7b6e00686e3175def18682f99a5330aac2af2e338f7b61"
+checksum = "d809d9e5b532704f4db040849027de77baf378f25010d87fa721a51244eea362"
 dependencies = [
  "pallas-codec",
  "pallas-crypto",
@@ -2126,14 +2263,15 @@ dependencies = [
  "pallas-traverse",
  "pallas-validate",
  "prost-types",
- "utxorpc-spec",
+ "utxorpc-spec 0.19.2",
+ "utxorpc-spec 0.20.0-dev.1",
 ]
 
 [[package]]
 name = "pallas-validate"
-version = "1.3.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3a8b152b8a7e0072ac8cf80fbd1b1ab069033469e8f97fe381c907c025d418a"
+checksum = "c7c65c8a57e2e364625a86d17d598b021bb485a4556bba393a5950b54d1dc56f"
 dependencies = [
  "chrono",
  "hex",
@@ -2791,14 +2929,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8573f03f5883dcaebdfcf4725caa1ecb9c15b2ef50c43a07b816e06799bb12d"
 dependencies = [
  "const-oid",
- "digest",
+ "digest 0.10.7",
  "num-bigint-dig",
  "num-integer",
  "num-traits",
  "pkcs1",
  "pkcs8",
  "rand_core 0.6.4",
- "signature",
+ "signature 2.2.0",
  "spki",
  "subtle",
  "zeroize",
@@ -2832,6 +2970,15 @@ name = "rustc-hash"
 version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d"
+
+[[package]]
+name = "rustc_version"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
+dependencies = [
+ "semver",
+]
 
 [[package]]
 name = "rustix"
@@ -2928,6 +3075,12 @@ name = "seahash"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
+
+[[package]]
+name = "semver"
+version = "1.0.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"
@@ -3038,8 +3191,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "serdect"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66cf8fedced2fcf12406bcb34223dffb92eaf34908ede12fed414c82b7f00b3e"
+dependencies = [
+ "base16ct",
+ "serde",
+]
+
+[[package]]
 name = "server"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -3064,7 +3227,7 @@ dependencies = [
  "serde",
  "serde_bytes",
  "serde_json",
- "sha2",
+ "sha2 0.10.9",
  "sqlx",
  "strsim",
  "tar",
@@ -3084,7 +3247,7 @@ checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
- "digest",
+ "digest 0.10.7",
 ]
 
 [[package]]
@@ -3095,7 +3258,18 @@ checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
- "digest",
+ "digest 0.10.7",
+]
+
+[[package]]
+name = "sha2"
+version = "0.11.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.0",
+ "digest 0.11.3",
 ]
 
 [[package]]
@@ -3150,9 +3324,15 @@ version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77549399552de45a898a580c1b41d445bf730df867cc44e6c0233bbc4b8329de"
 dependencies = [
- "digest",
+ "digest 0.10.7",
  "rand_core 0.6.4",
 ]
+
+[[package]]
+name = "signature"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "28d567dcbaf0049cb8ac2608a76cd95ff9e4412e1899d389ee400918ca7537f5"
 
 [[package]]
 name = "simd-adler32"
@@ -3250,7 +3430,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
- "sha2",
+ "sha2 0.10.9",
  "smallvec",
  "thiserror 2.0.19",
  "tokio",
@@ -3288,7 +3468,7 @@ dependencies = [
  "quote",
  "serde",
  "serde_json",
- "sha2",
+ "sha2 0.10.9",
  "sqlx-core",
  "sqlx-mysql",
  "sqlx-postgres",
@@ -3310,7 +3490,7 @@ dependencies = [
  "byteorder",
  "bytes",
  "crc",
- "digest",
+ "digest 0.10.7",
  "dotenvy",
  "either",
  "futures-channel",
@@ -3332,7 +3512,7 @@ dependencies = [
  "rust_decimal",
  "serde",
  "sha1",
- "sha2",
+ "sha2 0.10.9",
  "smallvec",
  "sqlx-core",
  "stringprep",
@@ -3370,7 +3550,7 @@ dependencies = [
  "rust_decimal",
  "serde",
  "serde_json",
- "sha2",
+ "sha2 0.10.9",
  "smallvec",
  "sqlx-core",
  "stringprep",
@@ -3935,6 +4115,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "trait-variant"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b19a4867a870f6edc4c283f2b455804b1879c0baf0e642f26b03ed8ee262d9d3"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4041,6 +4232,22 @@ name = "utxorpc-spec"
 version = "0.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aa35373e6fbf0ea73651328aecd1641f92684de54bd908e3aa9855866b1c9875"
+dependencies = [
+ "bytes",
+ "futures-core",
+ "pbjson",
+ "pbjson-types",
+ "prost",
+ "prost-types",
+ "serde",
+ "tonic",
+]
+
+[[package]]
+name = "utxorpc-spec"
+version = "0.20.0-dev.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a952a9b5dae5fe98889a406fb9bfac2a4fdafc48ac52c5fc0e78628a368e4470"
 dependencies = [
  "bytes",
  "futures-core",

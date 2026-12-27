@@ -121,7 +121,7 @@ pub fn extract_stake_credentials(tx: &BlockTx) -> Vec<Vec<u8>> {
     // (`stake_credential` can't resolve a reward `stake1…` address, so the synthetic
     // withdrawal input added in `extract_tx` wouldn't otherwise contribute one). Zero-amount
     // withdrawals are kept too — they're a legitimate script-validation pattern.
-    for (cred, _amount) in &tx.withdrawals {
+    for (cred, _amount) in tx.withdrawals.iter().chain(&tx.direct_deposits) {
         creds.push(cred.clone());
     }
     creds
@@ -295,6 +295,12 @@ pub fn apply_stake_change(
             note(cred, &mut moved);
         }
     }
+    for (cred, amount) in &tx.direct_deposits {
+        if delegators.contains(cred) {
+            net += *amount as i64;
+            note(cred, &mut moved);
+        }
+    }
     // Delegation impact (live_stake gained/lost from delegation certificates)
     // applies only to pool/drep feeds. A stake address's own balance doesn't
     // change when it re-delegates, so skip it for stake feeds.
@@ -353,7 +359,7 @@ pub fn apply_stake_changes(
 /// For a block's txs, the max `|per-tx net stake delta|` per pool and per DRep, keyed by the
 /// subject each moved credential is delegated to **at block time** (`snap.{pool,drep}_delegations`).
 /// This mirrors `apply_stake_change`'s net computation for pool/DRep feeds — outputs to a
-/// delegator (+), inputs from one (−), withdrawals (−) — so the sink can decide index-time whether
+/// delegator (+), inputs from one (−), withdrawals (−), direct deposits (+) — so the sink can decide index-time whether
 /// a block is above the significance threshold (`active_stake / STAKE_CHANGE_DIVISOR`) **without
 /// fetching it**, and that decision matches what the query-time render filter (`replay.rs`,
 /// `tx.stake_change.unsigned_abs() > threshold`) would do. Returns `(pool_max, drep_max)`.
@@ -398,6 +404,9 @@ pub fn block_stake_change_magnitudes(
         }
         for (cred, amount) in &tx.withdrawals {
             add(cred, -(*amount as i64));
+        }
+        for (cred, amount) in &tx.direct_deposits {
+            add(cred, *amount as i64);
         }
         for (p, net) in pool_net {
             let e = pool_max.entry(p).or_default();
@@ -524,6 +533,7 @@ mod tests {
             annotations: vec![],
             stake_credentials: vec![],
             withdrawals: vec![],
+            direct_deposits: vec![],
         }
     }
 
@@ -571,5 +581,19 @@ mod tests {
         // Stake/address feeds never match on votes.
         let stake = FeedFilter::Stake(vec![0xe1u8; 29]);
         assert!(!stake.matches_vote(&spo));
+    }
+
+    /// A direct deposit raises the stake of the account it pays, as a withdrawal lowers it.
+    #[test]
+    fn direct_deposits_count_as_stake_change() {
+        let cred = vec![0x42u8; 28];
+        let stake = FeedFilter::Stake([&[0xe1u8][..], &cred].concat());
+        let mut tx = tx_with_votes(vec![]);
+        tx.withdrawals = vec![(cred.clone(), 30)];
+        tx.direct_deposits = vec![(cred.clone(), 100), (vec![0x43; 28], 5)];
+
+        apply_stake_change(&mut tx, &HashSet::unit(cred.clone()), &stake, true, None);
+        assert_eq!(tx.stake_change, Some(70));
+        assert!(extract_stake_credentials(&tx).contains(&cred));
     }
 }

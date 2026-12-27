@@ -3,12 +3,18 @@
 //! stake credential backward; `older_pool_drep` merges the keyset-paged pool/DRep sources.
 //! Reaches decode / subject builders and shared server state via `super::*`.
 use super::*;
+use pallas::network::facades::NodeClient;
+use pallas::network::miniprotocols::chainsync::{N2CClient, NextResponse};
+use std::path::Path;
 
 /// Cap on how long an N2N `PeerClient::connect` may block. When the local node is at its
 /// incoming-connection limit a connect can hang indefinitely; bounding it stops replay tasks
 /// (and their socket FDs) from accumulating until the process wedges. Treated as a failure —
 /// the feed just replays no history rather than hanging.
 const N2N_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Cap on reading one block over the node's local socket, see `fetch_certifying_block`.
+const LOCAL_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Hard ceiling on N2N `PeerClient`s open for replay at once. Every feed connection replays
 /// its history over one PeerClient; under a burst (or a bot reconnect-loop) these would
@@ -106,6 +112,8 @@ pub(super) struct ReplaySse<'a> {
     pub(super) genesis: &'a GenesisConfig,
     pub(super) chain_state: &'a RwLock<State>,
     pub(super) n2n_addr: SocketAddr,
+    /// The node's local socket, for the blocks N2N doesn't serve whole.
+    pub(super) socket_path: &'a Path,
     pub(super) magic: u64,
     pub(super) mainnet: bool,
     pub(super) size: u16,
@@ -389,6 +397,8 @@ pub(super) struct ReplayCtx<'a> {
     nftcdn: &'a NftcdnConfig,
     genesis: &'a GenesisConfig,
     chain_state: &'a RwLock<State>,
+    socket_path: &'a Path,
+    magic: u64,
     mainnet: bool,
 }
 
@@ -400,6 +410,62 @@ pub(super) struct ReplayParams<'a> {
     feed_filter: &'a filter::FeedFilter,
     deleg_info: &'a HashMap<String, Vec<DelegationInfo>>,
     stake_threshold: u64,
+}
+
+/// Fetch a block that certifies a Leios endorser block, with the endorser block's transactions
+/// in its body. Only the node's local chain-sync adds them, and it does so for the block after
+/// the point the client is at, so this intersects at the previous block and reads the next one.
+async fn fetch_certifying_block(ctx: &ReplayCtx<'_>, block: &ReplayBlock) -> Option<Vec<u8>> {
+    let db = ctx.chain_state.read().await.db_handle()?;
+    let read = async {
+        let hash = hex::decode(&block.hash).map_err(|e| e.to_string())?;
+        let (slot, previous) = db
+            .previous_point(&hash)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or("previous block not in db-sync")?;
+        let mut client = NodeClient::connect(ctx.socket_path, ctx.magic)
+            .await
+            .map_err(|e| e.to_string())?;
+        let cbor = next_block(client.chainsync(), Point::Specific(slot, previous)).await;
+        client.abort().await;
+        let cbor = cbor?;
+        let fetched = MultiEraBlock::decode(&cbor)
+            .map_err(|e| e.to_string())?
+            .hash();
+        if fetched.as_ref() != hash.as_slice() {
+            return Err("the chain has another block there".to_string());
+        }
+        Ok(cbor)
+    };
+    match tokio::time::timeout(LOCAL_FETCH_TIMEOUT, read).await {
+        Ok(Ok(cbor)) => Some(cbor),
+        Ok(Err(e)) => {
+            warn!(block.slot, "certifying block fetch failed: {}", e);
+            None
+        }
+        Err(_) => {
+            warn!(block.slot, "certifying block fetch timed out");
+            None
+        }
+    }
+}
+
+/// The block following `point` on the node's chain.
+async fn next_block(client: &mut N2CClient, point: Point) -> Result<Vec<u8>, String> {
+    let (found, _tip) = client
+        .find_intersect(vec![point])
+        .await
+        .map_err(|e| e.to_string())?;
+    found.ok_or("previous block not on the node's chain")?;
+    // The node first confirms the intersection with a rollback to it.
+    loop {
+        match client.request_next().await.map_err(|e| e.to_string())? {
+            NextResponse::RollForward(cbor, _tip) => return Ok(cbor.to_vec()),
+            NextResponse::RollBackward(..) => {}
+            NextResponse::Await => return Err("no block after the previous one".to_string()),
+        }
+    }
 }
 
 /// Fetch one block via N2N, decode + resolve + inject delegations + (for
@@ -428,6 +494,11 @@ pub(super) async fn process_replay_block(
             warn!(block.slot, "block-fetch failed: {}", e);
             return None;
         }
+    };
+    let cbor = if crate::pallas::certifies_endorser_block(&cbor) {
+        fetch_certifying_block(ctx, block).await?
+    } else {
+        cbor
     };
 
     let state_guard = ctx.chain_state.read().await;
@@ -547,6 +618,7 @@ pub(super) async fn send_replay_blocks(
         genesis,
         chain_state,
         n2n_addr,
+        socket_path,
         magic,
         mainnet,
         size,
@@ -575,6 +647,8 @@ pub(super) async fn send_replay_blocks(
         nftcdn,
         genesis,
         chain_state,
+        socket_path,
+        magic,
         mainnet,
     };
     let params = ReplayParams {
@@ -799,6 +873,8 @@ pub(super) async fn older_blocks(
         nftcdn: &state.nftcdn,
         genesis: &state.genesis,
         chain_state: &state.chain_state,
+        socket_path: &state.socket_path,
+        magic: state.magic,
         mainnet: state.mainnet,
     };
     let params = ReplayParams {
@@ -1094,6 +1170,8 @@ pub(super) async fn older_pool_drep(
         nftcdn: &state.nftcdn,
         genesis: &state.genesis,
         chain_state: &state.chain_state,
+        socket_path: &state.socket_path,
+        magic: state.magic,
         mainnet: state.mainnet,
     };
     let params = ReplayParams {

@@ -12,6 +12,7 @@ use pallas::network::miniprotocols::Point;
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::mpsc::Sender;
 use tokio::sync::RwLock;
@@ -49,6 +50,7 @@ struct AppState {
     http: reqwest::Client,
     genesis: GenesisConfig,
     n2n_addr: SocketAddr,
+    socket_path: Arc<PathBuf>,
     magic: u64,
     mainnet: bool,
     /// Per-epoch cache of the homepage Cardano event's slow-changing fields (reserves,
@@ -811,6 +813,7 @@ async fn filtered_events(
             genesis: &replay_state.genesis,
             chain_state: &replay_state.chain_state,
             n2n_addr: replay_state.n2n_addr,
+            socket_path: &replay_state.socket_path,
             magic: replay_state.magic,
             mainnet: replay_state.mainnet,
             size,
@@ -1870,6 +1873,7 @@ pub struct ServeConfig {
     pub nftcdn: NftcdnConfig,
     pub genesis: GenesisConfig,
     pub n2n_addr: SocketAddr,
+    pub socket_path: PathBuf,
     pub magic: u64,
     pub mainnet: bool,
     pub catching_up: Arc<std::sync::atomic::AtomicBool>,
@@ -1883,6 +1887,7 @@ pub async fn serve(config: ServeConfig) {
         nftcdn,
         genesis,
         n2n_addr,
+        socket_path,
         magic,
         mainnet,
         catching_up,
@@ -1910,6 +1915,7 @@ pub async fn serve(config: ServeConfig) {
         http: reqwest::Client::new(),
         genesis,
         n2n_addr,
+        socket_path: Arc::new(socket_path),
         magic,
         mainnet,
         cardano_cache: Arc::new(tokio::sync::Mutex::new(None)),

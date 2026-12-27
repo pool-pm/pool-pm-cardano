@@ -371,6 +371,7 @@ pub fn run(args: Args) -> Result<(), Error> {
             nftcdn,
             genesis: genesis_config,
             n2n_addr: args.n2n,
+            socket_path: args.socket.clone(),
             magic: args.network.magic(),
             mainnet,
             catching_up,

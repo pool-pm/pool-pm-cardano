@@ -70,6 +70,10 @@ pub struct BlockTx {
     /// Withdrawals: (stake_credential, lovelace). Used for stake_change computation.
     #[serde(skip)]
     pub withdrawals: Vec<(Vec<u8>, u64)>,
+    /// Direct deposits: (stake_credential, lovelace) paid into reward accounts. Used for
+    /// stake_change computation, like `withdrawals` but with the opposite sign.
+    #[serde(skip)]
+    pub direct_deposits: Vec<(Vec<u8>, u64)>,
 }
 
 /// One metadata label and what it holds. `value` is the `Metadatum` as JSON: text and

@@ -283,7 +283,7 @@ impl DbSync {
         )
         .fetch_all(&self.db)
         .await?;
-        Ok(rows
+        let mut blocks: Vec<(u64, String, u64, u64)> = rows
             .into_iter()
             .map(|r| {
                 (
@@ -293,7 +293,72 @@ impl DbSync {
                     r.epoch_no as u64,
                 )
             })
+            .collect();
+        blocks.extend(
+            self.direct_deposit_blocks(stake_id, before_slot, limit)
+                .await?,
+        );
+        blocks.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        blocks.dedup_by_key(|b| b.0);
+        blocks.truncate(limit as usize);
+        Ok(blocks)
+    }
+
+    /// Whether this db-sync has the `direct_deposit` table. Only versions that support the
+    /// Dijkstra era create it, so queries on it can't be checked against every network's schema
+    /// at compile time: they're built at runtime and skipped when it's missing.
+    async fn has_direct_deposits(&self) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar("SELECT to_regclass('direct_deposit') IS NOT NULL")
+            .fetch_one(&self.db)
+            .await
+    }
+
+    /// The direct-deposit part of [`Self::stake_recent_blocks`]: recent blocks paying into the
+    /// reward account `stake_id`.
+    async fn direct_deposit_blocks(
+        &self,
+        stake_id: i64,
+        before_slot: i64,
+        limit: i64,
+    ) -> Result<Vec<(u64, String, u64, u64)>, sqlx::Error> {
+        if !self.has_direct_deposits().await? {
+            return Ok(Vec::new());
+        }
+        let rows: Vec<(i64, Vec<u8>, i64, i64)> = sqlx::query_as(
+            r#"SELECT DISTINCT b.slot_no::bigint, b.hash::bytea, b.block_no::bigint,
+                      b.epoch_no::bigint
+            FROM direct_deposit d
+            JOIN tx ON tx.id = d.tx_id
+            JOIN block b ON b.id = tx.block_id
+            WHERE d.addr_id = $1 AND b.slot_no < $2
+            ORDER BY 1 DESC
+            LIMIT $3"#,
+        )
+        .bind(stake_id)
+        .bind(before_slot)
+        .bind(limit)
+        .fetch_all(&self.db)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(slot, hash, number, epoch)| {
+                (slot as u64, hex::encode(hash), number as u64, epoch as u64)
+            })
             .collect())
+    }
+
+    /// `(slot, hash)` of the block before the one with this hash.
+    pub async fn previous_point(&self, hash: &[u8]) -> Result<Option<(u64, Vec<u8>)>, sqlx::Error> {
+        let row = sqlx::query!(
+            r#"SELECT p.slot_no AS "slot_no!", p.hash
+            FROM block b
+            JOIN block p ON p.id = b.previous_id
+            WHERE b.hash = $1 AND p.slot_no IS NOT NULL"#,
+            hash
+        )
+        .fetch_optional(&self.db)
+        .await?;
+        Ok(row.map(|r| (r.slot_no as u64, r.hash)))
     }
 
     /// Recent blocks containing a transaction that touches the given payment
@@ -1393,6 +1458,23 @@ impl DbSync {
             let cred = row.stake_address[1..].to_vec();
             rewards.insert(cred, row.net);
         }
+        drop(rows);
+
+        if self.has_direct_deposits().await? {
+            let deposits: Vec<(Vec<u8>, i64)> = sqlx::query_as(
+                r#"SELECT sa.hash_raw::bytea, SUM(d.amount)::bigint
+                FROM direct_deposit d
+                JOIN stake_address sa ON sa.id = d.addr_id
+                WHERE d.tx_id <= $1
+                GROUP BY sa.hash_raw"#,
+            )
+            .bind(last_tx_id)
+            .fetch_all(&self.db)
+            .await?;
+            for (stake_address, amount) in deposits {
+                *rewards.entry(stake_address[1..].to_vec()).or_insert(0) += amount;
+            }
+        }
 
         Ok(rewards)
     }
@@ -1639,7 +1721,7 @@ impl DbSync {
     /// Reward withdrawals for one stake credential at `slot_no >= min_slot`, as
     /// `(slot_no, amount)`. Used to undo the reward balance backward for withdrawal
     /// txs that aren't in the replayed set (their outputs went elsewhere).
-    /// `addr_id`-indexed.
+    /// `addr_id`-indexed. Direct deposits into the account are included as negative amounts.
     pub async fn stake_withdrawals_since(
         &self,
         hash_raw: &[u8],
@@ -1669,7 +1751,23 @@ impl DbSync {
         .fetch_all(&self.db)
         .await?;
 
-        Ok(rows.into_iter().map(|r| (r.slot, r.amount)).collect())
+        let mut changes: Vec<(i64, i64)> = rows.into_iter().map(|r| (r.slot, r.amount)).collect();
+        if self.has_direct_deposits().await? {
+            let deposits: Vec<(i64, i64)> = sqlx::query_as(
+                r#"SELECT b.slot_no::bigint, -d.amount::bigint
+                FROM direct_deposit d
+                JOIN tx ON tx.id = d.tx_id
+                JOIN block b ON b.id = tx.block_id
+                WHERE d.addr_id = (SELECT id FROM stake_address WHERE hash_raw = $1)
+                  AND b.slot_no >= $2"#,
+            )
+            .bind(hash_raw)
+            .bind(min_slot)
+            .fetch_all(&self.db)
+            .await?;
+            changes.extend(deposits);
+        }
+        Ok(changes)
     }
 
     /// Fetch DRep metadata (given_name) from off-chain vote data.

@@ -83,8 +83,7 @@ pub(super) fn decode_block_txs(
         .map(|pool| (Some(pool_bech32_id(&pool.hash_raw)), pool.ticker))
         .unwrap_or((None, None));
 
-    let txs = block
-        .txs()
+    let txs = crate::pallas::block_txs(&block)
         .iter()
         .map(|tx| {
             let mut inputs: Vec<TxInput> = tx
@@ -101,7 +100,7 @@ pub(super) fn decode_block_txs(
                 })
                 .collect();
 
-            let outputs = tx
+            let mut outputs: Vec<TxOutputInfo> = tx
                 .outputs()
                 .iter()
                 .map(|output| {
@@ -186,6 +185,8 @@ pub(super) fn decode_block_txs(
                 }
             }
 
+            let direct_deposits = crate::mempool::push_direct_deposits(tx, &mut outputs);
+
             let metadata = crate::pallas::extract_tx_metadata(tx);
             let catalyst = crate::pallas::extract_catalyst(tx, mainnet);
             let mut annotations = Vec::new();
@@ -226,6 +227,7 @@ pub(super) fn decode_block_txs(
                 annotations,
                 stake_credentials: vec![],
                 withdrawals,
+                direct_deposits,
             }
         })
         .collect();

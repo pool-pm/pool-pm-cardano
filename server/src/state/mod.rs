@@ -1332,6 +1332,7 @@ pub struct BlockUpdate<'a> {
     /// lifetime block count.
     pub issuer_pool_hash: Option<&'a [u8]>,
     pub stake_changes: &'a [(Vec<u8>, i64)],
+    /// Lovelace taken out of reward accounts; negative for a direct deposit into one.
     pub withdrawal_changes: &'a [(Vec<u8>, i64)],
     pub reward_deltas: Option<&'a HashMap<Vec<u8>, i64>>,
     /// At an epoch boundary: each DRep's refreshed `active_until` (tagged key → epoch);

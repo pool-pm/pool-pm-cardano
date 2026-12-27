@@ -149,7 +149,7 @@ impl Worker {
                 let mut in_block: std::collections::HashSet<(Vec<u8>, i16)> =
                     std::collections::HashSet::new();
                 let mut spent: Vec<(Vec<u8>, i16)> = Vec::new();
-                for tx in block.txs() {
+                for tx in crate::pallas::block_txs(&block) {
                     let (inputs, outputs) = crate::pallas::effective_io(&tx);
                     let hash = tx.hash().as_ref().to_vec();
                     for i in 0..outputs.len() {
@@ -211,7 +211,7 @@ impl Worker {
             }
             let mut raw_drep_deleg_certs: Vec<RawDrepDelegCert> = Vec::new();
 
-            for tx in block.txs() {
+            for tx in crate::pallas::block_txs(&block) {
                 let hash = tx.hash();
                 // A phase-2-invalid tx is recorded on-chain, but the ledger applies ONLY its
                 // collateral: its regular inputs/outputs, mints, withdrawals and certificates
@@ -377,6 +377,11 @@ impl Worker {
                         let cred = reward_addr[1..29].to_vec();
                         withdrawal_changes.push((cred, amount as i64));
                     }
+                }
+
+                // A direct deposit credits the reward balance: a withdrawal the other way.
+                for (account, amount) in crate::pallas::direct_deposits(&tx) {
+                    withdrawal_changes.push((account[1..29].to_vec(), -(amount as i64)));
                 }
 
                 // Collect delegation certs (both raw bytes for state and full for feed index)

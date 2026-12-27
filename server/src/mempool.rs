@@ -81,7 +81,7 @@ pub async fn extract_tx(
         });
     }
 
-    let outputs: Vec<TxOutputInfo> = tx
+    let mut outputs: Vec<TxOutputInfo> = tx
         .outputs()
         .iter()
         .map(|output| {
@@ -160,6 +160,8 @@ pub async fn extract_tx(
         }
     }
 
+    let direct_deposits = push_direct_deposits(tx, &mut outputs);
+
     let metadata = extract_tx_metadata(tx);
     let votes = extract_votes(tx, state);
     let catalyst = crate::pallas::extract_catalyst(tx, mainnet);
@@ -193,9 +195,34 @@ pub async fn extract_tx(
         annotations,
         stake_credentials: Vec::new(),
         withdrawals,
+        direct_deposits,
     };
     block_tx.stake_credentials = filter::extract_stake_credentials(&block_tx);
     block_tx
+}
+
+/// Show a tx's direct deposits as outputs to their reward addresses, the way withdrawals are
+/// shown as inputs from them, and return them as `(stake_credential, lovelace)`. They go after
+/// the regular outputs, whose positions are their on-chain indexes.
+pub fn push_direct_deposits(
+    tx: &MultiEraTx<'_>,
+    outputs: &mut Vec<TxOutputInfo>,
+) -> Vec<(Vec<u8>, u64)> {
+    crate::pallas::direct_deposits(tx)
+        .into_iter()
+        .map(|(account, lovelace)| {
+            outputs.push(TxOutputInfo {
+                address: pallas::ledger::addresses::Address::from_bytes(account)
+                    .map(|a| a.to_string())
+                    .unwrap_or_default(),
+                lovelace,
+                assets: vec![],
+                handle: None,
+                datum: None,
+            });
+            (account[1..29].to_vec(), lovelace)
+        })
+        .collect()
 }
 
 /// Resolve DRep bytes to (bech32_id, given_name).
@@ -220,7 +247,7 @@ pub fn extract_votes(tx: &MultiEraTx<'_>, state: &State) -> Vec<VoteInfo> {
         None => return Vec::new(),
     };
 
-    tx.voting_procedures()
+    tx.votes()
         .into_iter()
         .map(|(voter, action_id, vote)| {
             let (voter_role, voter_id, voter_name) = match &voter {
@@ -281,7 +308,7 @@ pub fn extract_vote_subjects(tx: &MultiEraTx<'_>) -> (Vec<Vec<u8>>, Vec<DRepVote
     use pallas::ledger::primitives::conway::Voter;
     let mut pools = Vec::new();
     let mut dreps = Vec::new();
-    for (voter, action_id, _vote) in tx.voting_procedures() {
+    for (voter, action_id, _vote) in tx.votes() {
         // The action voted on, keyed as everywhere else ("tx_hash#index" — `gov_action_titles`).
         // DRep vote totals count distinct actions, so the caller needs it; pool vote blocks are
         // only indexed by subject, so they don't.
@@ -487,38 +514,40 @@ impl gasket::framework::Worker<Stage> for Worker {
 
         let mut pending: HashSet<String> = HashSet::new();
 
-        while let Some((_era, tagged_body)) = bounded_read("query_next_tx", monitor.query_next_tx())
+        while let Some((era, tagged_body)) = bounded_read("query_next_tx", monitor.query_next_tx())
             .await?
             .or_restart()?
         {
             let body = tagged_body.0.to_vec();
-            let tx = MultiEraTx::decode(&body).or_panic()?;
-            let hash = tx.hash().to_string();
+            let tx = crate::pallas::decode_mempool_tx(era, &body).or_panic()?;
+            for tx in crate::pallas::with_sub_transactions(tx) {
+                let hash = tx.hash().to_string();
 
-            if !self.pending.contains(&hash) {
-                let state = stage.state.read().await;
-                let block_tx = extract_tx(
-                    &tx,
-                    &state,
-                    &stage.nftcdn,
-                    &Default::default(),
-                    stage.config.mainnet,
-                    &stage.config.genesis,
-                )
-                .await;
-                drop(state);
-                stage.event_bus.send(Event::MempoolTx(block_tx)).await;
+                if !self.pending.contains(&hash) {
+                    let state = stage.state.read().await;
+                    let block_tx = extract_tx(
+                        &tx,
+                        &state,
+                        &stage.nftcdn,
+                        &Default::default(),
+                        stage.config.mainnet,
+                        &stage.config.genesis,
+                    )
+                    .await;
+                    drop(state);
+                    stage.event_bus.send(Event::MempoolTx(block_tx)).await;
 
-                info!(
-                    hash,
-                    fee = tx.fee(),
-                    inputs = tx.inputs().len(),
-                    outputs = tx.outputs().len(),
-                    "new mempool tx"
-                );
+                    info!(
+                        hash,
+                        fee = tx.fee(),
+                        inputs = tx.inputs().len(),
+                        outputs = tx.outputs().len(),
+                        "new mempool tx"
+                    );
+                }
+
+                pending.insert(hash);
             }
-
-            pending.insert(hash);
         }
 
         let removed: Vec<String> = self
