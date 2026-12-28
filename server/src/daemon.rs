@@ -1,4 +1,4 @@
-use gasket::daemon::Daemon;
+use gasket::daemon::{Daemon, StopReason};
 use oura::framework::*;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::RwLock;
@@ -381,11 +381,14 @@ pub fn run(args: Args) -> Result<(), Error> {
     // gasket 0.11's Daemon::block/teardown consume `self`, but the daemon is shared (Arc) with
     // the metrics task. So poll stop_reason() here (exactly what block() loops on), then reclaim
     // sole ownership for the graceful teardown once the metrics task has released its clone.
-    while daemon.stop_reason().is_none() {
+    let reason = loop {
+        if let Some(reason) = daemon.stop_reason() {
+            break reason;
+        }
         std::thread::sleep(Duration::from_millis(1500));
-    }
+    };
 
-    info!("daemon is stopping");
+    info!(%reason, "daemon is stopping");
 
     prometheus.abort();
     let _ = tokio_rt.block_on(prometheus); // let the metrics task drop its Arc<Daemon> clone
@@ -395,7 +398,18 @@ pub fn run(args: Args) -> Result<(), Error> {
         Err(_) => warn!("daemon still shared, skipping graceful teardown"),
     }
 
-    Ok(())
+    stop_result(&reason)
+}
+
+/// Only a requested stop is a success. A stage that gave up (e.g. the node was unreachable for
+/// longer than the retry policy lasts) must fail the process, or a supervisor restarting it on
+/// failure takes it for a normal exit and leaves it down.
+fn stop_result(reason: &StopReason) -> Result<(), Error> {
+    if reason.is_graceful() {
+        Ok(())
+    } else {
+        Err(Error::Custom(reason.to_string()))
+    }
 }
 
 /// Background task: periodically check GitHub for CIP-26 token registry updates.
@@ -449,5 +463,18 @@ async fn cip26_refresh_task(state: Arc<RwLock<State>>, mainnet: bool) {
             }
         }
         last_sha = Some(sha);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_requested_stop_is_a_success() {
+        let stage = || "source".to_string();
+        assert!(stop_result(&StopReason::Terminated).is_ok());
+        assert!(stop_result(&StopReason::Crashed { stage: stage() }).is_err());
+        assert!(stop_result(&StopReason::Blocked { stage: stage() }).is_err());
     }
 }

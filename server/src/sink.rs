@@ -30,6 +30,9 @@ const SNAPSHOT_INTERVAL: u64 = 50;
 
 pub struct Worker;
 
+/// Per-pool and per-DRep active stakes of an epoch, as read from db-sync.
+type ActiveStakes = (Vec<(Vec<u8>, i64)>, Vec<(Vec<u8>, i64)>);
+
 impl Worker {
     async fn handle_reset(&self, point: &Point, stage: &Stage) -> Result<(), WorkerError> {
         let slot = point.slot_or_default();
@@ -542,10 +545,7 @@ impl Worker {
         let (reward_deltas, drep_active_until, new_active_stakes, drep_eligible): (
             _,
             _,
-            Option<(
-                std::collections::HashMap<Vec<u8>, u64>,
-                std::collections::HashMap<Vec<u8>, u64>,
-            )>,
+            Option<ActiveStakes>,
             Option<std::collections::HashMap<Vec<u8>, u32>>,
         ) = {
             let state = stage.state.read().await;
@@ -557,17 +557,16 @@ impl Worker {
                 );
                 // Refresh per-subject active stake for the new epoch (the threshold denominator).
                 // Use `db()` (initializes the connection if needed) — `db_handle()` would return
-                // None if this is the first db use. Never wipe the map on an empty result/error:
-                // that would drop the threshold to 0 and leak every tiny change.
+                // None if this is the first db use.
                 let new_active = if let Some(db) = state.db().await {
-                    let pools = match db.pool_active_stakes(epoch).await {
-                        Ok(p) => p,
-                        Err(e) => {
-                            warn!(epoch, error = %e, "epoch boundary: pool active-stake query failed");
-                            Vec::new()
-                        }
-                    };
-                    let dreps = db.drep_active_stakes(epoch).await.unwrap_or_default();
+                    let pools = db.pool_active_stakes(epoch).await.unwrap_or_else(|e| {
+                        warn!(epoch, error = %e, "epoch boundary: pool active-stake query failed");
+                        Vec::new()
+                    });
+                    let dreps = db.drep_active_stakes(epoch).await.unwrap_or_else(|e| {
+                        warn!(epoch, error = %e, "epoch boundary: drep active-stake query failed");
+                        Vec::new()
+                    });
                     let p_sum: u128 = pools.iter().map(|(_, a)| (*a).max(0) as u128).sum();
                     info!(
                         epoch,
@@ -576,24 +575,13 @@ impl Worker {
                         total_pool_active_stake_ada = (p_sum / 1_000_000) as u64,
                         "epoch boundary: refreshed active stakes"
                     );
-                    if pools.is_empty() {
+                    if pools.is_empty() || dreps.is_empty() {
                         warn!(
                             epoch,
-                            "epoch boundary: pool active-stake query empty; kept prior map"
+                            "epoch boundary: active stakes not in db-sync yet, will ask again"
                         );
-                        None
-                    } else {
-                        Some((
-                            pools
-                                .into_iter()
-                                .map(|(h, a)| (h, a.max(0) as u64))
-                                .collect::<std::collections::HashMap<_, _>>(),
-                            dreps
-                                .into_iter()
-                                .map(|(h, a)| (h, a.max(0) as u64))
-                                .collect::<std::collections::HashMap<_, _>>(),
-                        ))
                     }
+                    Some((pools, dreps))
                 } else {
                     warn!(epoch, "epoch boundary: no db for active-stake refresh");
                     None
@@ -624,12 +612,16 @@ impl Worker {
             }
         };
 
+        let new_active_stakes = match new_active_stakes {
+            Some(stakes) => Some(stakes),
+            None => retry_active_stakes(stage, epoch).await,
+        };
+
         let state_started = std::time::Instant::now();
         {
             let mut state = stage.state.write().await;
             if let Some((pools, dreps)) = new_active_stakes {
-                state.pool_active_stake = pools;
-                state.drep_active_stake = dreps;
+                state.set_active_stakes(epoch, pools, dreps);
             }
             let block_ref = BlockRef {
                 slot,
@@ -1101,6 +1093,33 @@ fn same_block_datums(txs: &[BlockTx]) -> std::collections::HashMap<(Vec<u8>, i16
         }
     }
     datums
+}
+
+/// Active stakes of `epoch`, if db-sync didn't have them at the epoch boundary (see
+/// [`State::set_active_stakes`]). `None` when there's nothing to ask for, or while catching up,
+/// when it would be a query per replayed block.
+async fn retry_active_stakes(stage: &Stage, epoch: u64) -> Option<ActiveStakes> {
+    if stage.catching_up.load(Ordering::Relaxed) {
+        return None;
+    }
+    let db = {
+        let state = stage.state.read().await;
+        if state.active_stakes_pending != Some(epoch) {
+            return None;
+        }
+        state.db_handle()?
+    };
+    let pools = db.pool_active_stakes(epoch).await.ok()?;
+    let dreps = db.drep_active_stakes(epoch).await.ok()?;
+    if !pools.is_empty() && !dreps.is_empty() {
+        info!(
+            epoch,
+            pools = pools.len(),
+            dreps = dreps.len(),
+            "active stakes now in db-sync"
+        );
+    }
+    Some((pools, dreps))
 }
 
 /// Fill in `TxInput::datum` for inputs at script addresses.

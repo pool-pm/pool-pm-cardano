@@ -1377,6 +1377,8 @@ pub struct State {
     /// a subject missing here yields threshold 0 (everything renders — the safe fallback).
     pub pool_active_stake: std::collections::HashMap<Vec<u8>, u64>,
     pub drep_active_stake: std::collections::HashMap<Vec<u8>, u64>,
+    /// Epoch whose active stakes db-sync didn't have in full yet, see [`Self::set_active_stakes`].
+    pub active_stakes_pending: Option<u64>,
 }
 
 /// Stake-change significance threshold: a block is surfaced on a pool/DRep feed when a single tx
@@ -1395,6 +1397,7 @@ impl State {
             addr_interner: AddrInterner::new(),
             pool_active_stake: std::collections::HashMap::new(),
             drep_active_stake: std::collections::HashMap::new(),
+            active_stakes_pending: None,
         }
     }
 
@@ -1421,38 +1424,15 @@ impl State {
             return;
         }
         let Some(db) = self.db_handle() else { return };
-        // Keep the previous (still-valid) map on an empty result or error — never wipe it, or the
-        // significance threshold collapses to 0 and every tiny change leaks through.
-        match db.pool_active_stakes(epoch).await {
-            Ok(rows) if !rows.is_empty() => {
-                self.pool_active_stake = rows
-                    .into_iter()
-                    .map(|(h, a)| (h, a.max(0) as u64))
-                    .collect();
-            }
-            Ok(_) => tracing::warn!(
-                epoch,
-                "active stakes: pool query returned 0 rows; kept prior"
-            ),
-            Err(e) => {
-                tracing::warn!(epoch, error = %e, "active stakes: pool query failed; kept prior")
-            }
-        }
-        match db.drep_active_stakes(epoch).await {
-            Ok(rows) if !rows.is_empty() => {
-                self.drep_active_stake = rows
-                    .into_iter()
-                    .map(|(h, a)| (h, a.max(0) as u64))
-                    .collect();
-            }
-            Ok(_) => tracing::warn!(
-                epoch,
-                "active stakes: drep query returned 0 rows; kept prior"
-            ),
-            Err(e) => {
-                tracing::warn!(epoch, error = %e, "active stakes: drep query failed; kept prior")
-            }
-        }
+        let pools = db.pool_active_stakes(epoch).await.unwrap_or_else(|e| {
+            tracing::warn!(epoch, error = %e, "active stakes: pool query failed");
+            Vec::new()
+        });
+        let dreps = db.drep_active_stakes(epoch).await.unwrap_or_else(|e| {
+            tracing::warn!(epoch, error = %e, "active stakes: drep query failed");
+            Vec::new()
+        });
+        self.set_active_stakes(epoch, pools, dreps);
         // Totals as a sanity check: pools should sum to ~all delegated stake (~22B ADA), dreps to
         // the DRep-delegated subset. Reported in ADA (lovelace / 1e6).
         let sum_pool: u128 = self.pool_active_stake.values().map(|&v| v as u128).sum();
@@ -1465,6 +1445,32 @@ impl State {
             epoch,
             "active stakes populated from db-sync"
         );
+    }
+
+    /// Take the active stakes db-sync has for `epoch`. An empty side means it hasn't written them
+    /// yet — the node hands us the first block of an epoch at the same time as db-sync, which has
+    /// the whole boundary to process first — so that side keeps the previous epoch's map: wiping
+    /// it would drop the significance threshold to 0 and leak every tiny change. The epoch then
+    /// stays in `active_stakes_pending`, for the sink to ask again.
+    pub fn set_active_stakes(
+        &mut self,
+        epoch: u64,
+        pools: Vec<(Vec<u8>, i64)>,
+        dreps: Vec<(Vec<u8>, i64)>,
+    ) {
+        let complete = !pools.is_empty() && !dreps.is_empty();
+        let to_map = |rows: Vec<(Vec<u8>, i64)>| {
+            rows.into_iter()
+                .map(|(hash, amount)| (hash, amount.max(0) as u64))
+                .collect()
+        };
+        if !pools.is_empty() {
+            self.pool_active_stake = to_map(pools);
+        }
+        if !dreps.is_empty() {
+            self.drep_active_stake = to_map(dreps);
+        }
+        self.active_stakes_pending = (!complete).then_some(epoch);
     }
 
     /// Detailed per-field memory breakdown of everything held in memory: the tip snapshot's
@@ -2509,6 +2515,26 @@ impl State {
 mod tests {
     use super::*;
     use oura::framework::GenesisValues;
+
+    /// db-sync writes the DRep stakes of an epoch after the node has already given us its first
+    /// block: the previous ones are kept until they're there, and the epoch is asked for again.
+    #[test]
+    fn active_stakes_not_in_db_sync_yet_keep_the_previous_ones() {
+        let mut state = super::State::new("postgres://localhost/test".parse().unwrap());
+        let (pool, drep) = (vec![1u8; 28], vec![2u8; 29]);
+
+        state.set_active_stakes(1, vec![(pool.clone(), 10)], vec![(drep.clone(), 20)]);
+        assert_eq!(state.active_stakes_pending, None);
+
+        state.set_active_stakes(2, vec![(pool.clone(), 11)], vec![]);
+        assert_eq!(state.pool_active_stake[&pool], 11);
+        assert_eq!(state.drep_active_stake[&drep], 20);
+        assert_eq!(state.active_stakes_pending, Some(2));
+
+        state.set_active_stakes(2, vec![(pool.clone(), 11)], vec![(drep.clone(), 21)]);
+        assert_eq!(state.drep_active_stake[&drep], 21);
+        assert_eq!(state.active_stakes_pending, None);
+    }
 
     /// Test helper: a fresh (non-interned) `Arc<AddrKey>` for an `AssetKey`. Value equality is
     /// what the map compares, so a per-call Arc is fine for both mutation and lookup.
